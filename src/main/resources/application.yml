@@ -1,0 +1,77 @@
+spring:
+  application:
+    name: love-assistant
+    #  datasource:
+    #    driver-class-name: com.mysql.cj.jdbc.Driver
+    #    url: jdbc:mysql://localhost:3306/love_assistant?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    #    username: ${DB_USERNAME:root}
+    #    password: ${DB_PASSWORD:}
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/love_assistant?}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:}
+
+  ai:
+    #    openai:
+    #      api-key: ${OPENAI_API_KEY}
+    #
+    dashscope:
+      api-key: ${DASHSCOPE_API_KEY:}
+      chat:
+        options:
+          model: qwen-plus
+    vectorstore:
+      pgvector:
+        index-type: HNSW
+        dimensions: 1536
+        distance-type: COSINE_DISTANCE
+        max-document-batch-size: 10000
+    tools:
+      observations:
+        include-content: true
+
+logging:
+  level:
+    org.springframework.ai: DEBUG
+
+
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+  configuration:
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    map-underscore-to-camel-case: true
+
+# searchApi
+search-api:
+  api-key: ${SEARCH_API_KEY:}
+
+
+ai:
+  default-provider: dashscope
+  providers:
+    dashscope:
+      api-url: https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation
+      api-key: ${DASHSCOPE_API_KEY:}
+      model: qwen-plus
+
+server:
+  port: 8123
+  servlet:
+    context-path: /api
+# springdoc-openapi
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
+  group-configs:
+    - group: 'default'
+      paths-to-match: '/**'
+      packages-to-scan: com.xiaofeng.loveassistant.controller
+# knife4j
+knife4j:
+  enable: true
+  setting:
+    language: zh_cn

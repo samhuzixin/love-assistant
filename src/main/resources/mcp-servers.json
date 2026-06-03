@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "amap-maps": {
+      "command": "npx.cmd",
+      "args": [
+        "-y",
+        "@amap/amap-maps-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "",
+        "HTTPS_PROXY": "",
+        "ALL_PROXY": "",
+        "http_proxy": "",
+        "https_proxy": "",
+        "all_proxy": "",
+        "NO_PROXY": "localhost,127.0.0.1,*.amap.com,amap.com,mcp.amap.com,lbs.amap.com,restapi.amap.com",
+        "no_proxy": "localhost,127.0.0.1,*.amap.com,amap.com,mcp.amap.com,lbs.amap.com,restapi.amap.com"
+      }
+    }
+  }
+}
