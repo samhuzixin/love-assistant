@@ -7,6 +7,7 @@ import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,9 +17,11 @@ import java.util.List;
 public class PgsqlChatMemory implements ChatMemory {
 
     private final ChatMemoryMessageMapper mapper;
+    private final MemoryCompressor compressor;
 
-    public PgsqlChatMemory(ChatMemoryMessageMapper mapper) {
+    public PgsqlChatMemory(ChatMemoryMessageMapper mapper, MemoryCompressor compressor) {
         this.mapper = mapper;
+        this.compressor = compressor;
     }
 
     @Override
@@ -27,8 +30,15 @@ public class PgsqlChatMemory implements ChatMemory {
         if (messages == null || messages.isEmpty()) {
             return;
         }
+        // R2: 过滤掉 ToolResponseMessage，工具调用中间结果不入库
+        List<Message> filtered = messages.stream()
+                .filter(m -> !(m instanceof ToolResponseMessage))
+                .toList();
+        if (filtered.isEmpty()) {
+            return;
+        }
         Long nextIndex = getNextIndex(conversationId);
-        for (Message message : messages) {
+        for (Message message : filtered) {
             ChatMemoryMessage entity = toEntity(conversationId, message, nextIndex++);
             mapper.insert(entity);
         }
@@ -42,9 +52,27 @@ public class PgsqlChatMemory implements ChatMemory {
             return List.of();
         }
 
-        return all.stream()
+        List<Message> messages = all.stream()
                 .map(this::toMessage)
                 .toList();
+
+        // R4: 历史压缩——token 超阈值时触发
+        if (compressor.needsCompression(messages)) {
+            List<Message> compressed = compressor.compress(messages);
+            replaceMessages(conversationId, compressed);
+            return compressed;
+        }
+
+        return messages;
+    }
+
+    /**
+     * R4: 清除旧消息并写入压缩后的消息列表（单事务）。
+     */
+    @Transactional
+    public void replaceMessages(String conversationId, List<Message> compressed) {
+        clear(conversationId);
+        add(conversationId, compressed);
     }
 
     @Override

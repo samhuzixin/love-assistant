@@ -1,6 +1,7 @@
 package com.xiaofeng.loveassistant.demo.invoke;
 
 import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.DefaultChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
@@ -21,6 +22,7 @@ import java.util.List;
 
 // 取消注释即可在 SpringBoot 项目启动时执行
 @Component
+@Slf4j
 public class SpringAiInvoke implements CommandLineRunner {
 
 
@@ -50,7 +52,9 @@ public class SpringAiInvoke implements CommandLineRunner {
         AssistantMessage output = dashScopeChatModel.call(new Prompt("你好，我是小欣"))
                 .getResult()
                 .getOutput();
-        System.out.println(output.getText());
+//        System.out.println(output.getText()); SOUT输出GBK编码，而IDEA控制台显示utf-8,用log框架打印不会乱码，因为时utf-8编码
+        log.info(output.getText());
+
 
 //
 //        // 1. 返回 ChatResponse 对象（包含元数据如 token 使用量）
@@ -58,7 +62,8 @@ public class SpringAiInvoke implements CommandLineRunner {
                 .user("Tell me a joke")
                 .call()
                 .chatResponse();
-        System.out.println(chatResponse);
+
+        log.info(String.valueOf(chatResponse));
 
 // 2. 返回实体对象（自动将 AI 输出映射为 Java 对象）
 // 2.1 返回单个实体
@@ -66,7 +71,7 @@ public class SpringAiInvoke implements CommandLineRunner {
         ActorFilms actorFilms = chatClient.prompt()
                 .user("Generate the filmography for a random actor.")
                 .call().entity(ActorFilms.class);
-        System.out.print(actorFilms);
+        log.info(String.valueOf(actorFilms));
 
 
 // 2.2 返回泛型集合,ParameterizedTypeReference解决泛型擦除问题

@@ -9,25 +9,29 @@ import org.springframework.ai.rag.retrieval.search.VectorStoreDocumentRetriever;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.Filter;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
+import org.springframework.util.StringUtils;
 
 @Slf4j
 public class LoveAppRagCustomAdvisorFactory {
     public static Advisor createLoveAppRagCustomAdvisor(VectorStore vectorStore, String status) {
-        Filter.Expression expression = new FilterExpressionBuilder()
-                .eq("status", status)
-                .build();
-        DocumentRetriever documentRetriever = VectorStoreDocumentRetriever.builder()
+        var retrieverBuilder = VectorStoreDocumentRetriever.builder()
                 .vectorStore(vectorStore)
-                .filterExpression(expression) // 过滤条件
-                .similarityThreshold(0.6) // 相似度阈值
-                .topK(3) // 返回文档数量
-                .build();
+                .similarityThreshold(0.6)
+                .topK(3);
 
+        if (StringUtils.hasText(status)) {
+            Filter.Expression expression = new FilterExpressionBuilder()
+                    .eq("status", status)
+                    .build();
+            retrieverBuilder.filterExpression(expression);
+        }
 
-
+        DocumentRetriever documentRetriever = retrieverBuilder.build();
         return RetrievalAugmentationAdvisor.builder()
                 .documentRetriever(documentRetriever)
-                .queryAugmenter(LoveAppContextualQueryAugmenterFactory.createInstance())
+                .queryAugmenter(ContextualQueryAugmenter.builder()
+                        .allowEmptyContext(true)
+                        .build())
                 .build();
     }
 }

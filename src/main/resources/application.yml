@@ -1,4 +1,6 @@
 spring:
+  profiles:
+    active: local
   application:
     name: love-assistant
     #  datasource:
@@ -29,6 +31,11 @@ spring:
     tools:
       observations:
         include-content: true
+    mcp:
+      client:
+        stdio:
+          servers-configuration: classpath:mcp-servers.json
+        type: SYNC
 
 logging:
   level:
@@ -38,7 +45,7 @@ logging:
 mybatis:
   mapper-locations: classpath:mapper/*.xml
   configuration:
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
     map-underscore-to-camel-case: true
 
 # searchApi
@@ -58,6 +65,19 @@ server:
   port: 8123
   servlet:
     context-path: /api
+
+app:
+  auth:
+    jwt-secret: ${JWT_SECRET:love-assistant-prod-jwt-secret-change-me-in-env}
+    token-ttl-seconds: ${JWT_TTL_SECONDS:604800}
+    cookie-name: AUTH_TOKEN
+    cookie-secure: ${AUTH_COOKIE_SECURE:false}
+    same-site: Lax
+  codeact:
+    execute-url: ${CODEACT_SANDBOX_EXECUTE_URL:}
+    api-key: ${CODEACT_SANDBOX_API_KEY:}
+    timeout-seconds: ${CODEACT_SANDBOX_TIMEOUT_SECONDS:60}
+    working-directory: ${CODEACT_SANDBOX_WORKDIR:}
 # springdoc-openapi
 springdoc:
   swagger-ui:

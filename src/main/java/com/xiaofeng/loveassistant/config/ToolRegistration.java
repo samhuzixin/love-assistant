@@ -5,6 +5,7 @@ import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -16,28 +17,41 @@ public class ToolRegistration {
     private String searchApiKey;
 
     @Bean
-    public ToolCallback[] allTools(@Autowired(required = false) ToolCallbackProvider toolCallbacks) {
+    public ToolCallback[] mcpTools(@Autowired(required = false) ToolCallbackProvider toolCallbacks) {
+        if (toolCallbacks == null) {
+            return new ToolCallback[0];
+        }
+        
+        return toolCallbacks.getToolCallbacks();
+    }
+
+    @Bean
+    public ToolCallback[] allTools(@Qualifier("mcpTools") ToolCallback[] mcpTools,
+                                   TerminalOperationTool terminalOperationTool) {
         FileOperationTool fileOperationTool = new FileOperationTool();
         WebSearchTool webSearchTool = new WebSearchTool(searchApiKey);
         WebScrapingTool webScrapingTool = new WebScrapingTool();
         ResourceDownloadTool resourceDownloadTool = new ResourceDownloadTool();
-        TerminalOperationTool terminalOperationTool = new TerminalOperationTool();
         PDFGenerationTool pdfGenerationTool = new PDFGenerationTool();
+
+        TerminateTool terminateTool = new TerminateTool();
+
+
         ToolCallback[] customTools = ToolCallbacks.from(
                 fileOperationTool,
                 webSearchTool,
                 webScrapingTool,
                 resourceDownloadTool,
                 terminalOperationTool,
-                pdfGenerationTool
+                pdfGenerationTool,
+                terminateTool
         );
-        if (toolCallbacks == null) {
+        if (mcpTools.length == 0) {
             return customTools;
         }
-        ToolCallback[] syncMcpTools = toolCallbacks.getToolCallbacks();
         return java.util.stream.Stream.concat(
                         java.util.Arrays.stream(customTools),
-                        java.util.Arrays.stream(syncMcpTools)
+                        java.util.Arrays.stream(mcpTools)
                 )
                 .toArray(ToolCallback[]::new);
     }
