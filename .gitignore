@@ -1,6 +1,20 @@
 ### custom###
 application-local.yml
 
+### secrets ###
+src/main/resources/application-prod.yml
+src/main/resources/mcp-servers-prod.json
+
+### build artifacts ###
+frontend/node_modules/
+frontend/dist/
+**/node_modules/
+
+### codex ###
+.codex/
+
+### local binaries ###
+tools/tessdata/
 
 HELP.md
 target/

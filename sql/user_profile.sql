@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS user_profile (
+    user_id VARCHAR(255) PRIMARY KEY,
+    profile_json TEXT NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
