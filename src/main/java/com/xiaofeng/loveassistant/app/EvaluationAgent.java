@@ -36,7 +36,10 @@ public class EvaluationAgent extends ToolCallAgent {
         this.setChatClient(chatClient);
     }
 
-    public record EvaluationResult(boolean passed, String message) {
+    public record EvaluationResult(boolean passed, String message, String adjustDirection) {
+    public EvaluationResult(boolean passed, String message) {
+        this(passed, message, null);
+    }
     }
 
     /**
@@ -82,17 +85,43 @@ public class EvaluationAgent extends ToolCallAgent {
             boolean shouldAct = think();
             if (!shouldAct) {
                 // LLM 没有调用任何工具 = 没有调用 doTerminate = 评估不通过
-                // 返回 LLM 的纯文本作为失败原因
-                return new EvaluationResult(false,
-                        StrUtil.blankToDefault(getLastAssistantMessageText(), "评估未通过，但未给出具体原因"));
+                // 返回 LLM 的纯文本作为失败原因，解析调整方向
+                String msg = StrUtil.blankToDefault(getLastAssistantMessageText(), "评估未通过，但未给出具体原因");
+                return new EvaluationResult(false, parseEvaluationMessage(msg), parseAdjustDirection(msg));
             }
             String result = act();
             // act() 检测到 doTerminate 时会设置 terminateRequested 标志位
             // 调用方通过显式返回值判断评估是否通过，不读取 EvaluationAgent 自身状态
-            return new EvaluationResult(isTerminateRequested(), result);
+            if (!isTerminateRequested()) {
+                return new EvaluationResult(false, parseEvaluationMessage(result), parseAdjustDirection(result));
+            }
+            return new EvaluationResult(true, result);
         } catch (Exception e) {
             log.error("评估过程出错", e);
-            return new EvaluationResult(false, "评估出错，请稍后重试。");
+            return new EvaluationResult(false, "评估出错，请稍后重试。", null);
         }
     }
+
+    private String parseEvaluationMessage(String text) {
+        if (StrUtil.isBlank(text)) return text;
+        String[] parts = text.split("调整方向[：:]");
+        if (parts.length >= 2) {
+            String msg = parts[0].trim();
+            if (msg.startsWith("评价结论") || msg.startsWith("评价结论：")) {
+                msg = msg.replaceFirst("^(评价结论)[：:]\s*", "").trim();
+            }
+            return msg;
+        }
+        return StrUtil.maxLength(text, 500);
+    }
+
+    private String parseAdjustDirection(String text) {
+        if (StrUtil.isBlank(text)) return null;
+        String[] parts = text.split("调整方向[：:]");
+        if (parts.length >= 2) {
+            return parts[1].trim();
+        }
+        return StrUtil.maxLength(text, 200);
+    }
+
 }

@@ -23,6 +23,8 @@ const streamError = ref("");
 const messageListRef = ref(null);
 const pendingPlanReview = ref(null);
 const reviewFeedback = ref("");
+const pendingEvalReview = ref(null);
+const evalFeedback = ref("");
 let eventSource = null;
 let activeTrace = null;
 
@@ -82,6 +84,10 @@ function appendAssistantChunk(chunk) {
     appendPlanReview(structuredEvent);
     return;
   }
+  if (structuredEvent?.type === "EVALUATION_REVIEW_REQUIRED") {
+    appendEvaluationReview(structuredEvent);
+    return;
+  }
 
   const content = normalizeChunk(chunk);
 
@@ -137,6 +143,20 @@ function appendPlanReview(event) {
     content: event.reason ? `规划需要确认：${event.reason}` : "规划需要确认",
     kind: "review",
     review: event,
+    streaming: false,
+  });
+  scrollToBottom();
+}
+
+function appendEvaluationReview(event) {
+  finishAssistantMessage();
+  pendingEvalReview.value = event;
+  evalFeedback.value = "";
+  messages.value.push({
+    role: "assistant",
+    content: event.evaluationMessage || "评估未通过",
+    kind: "eval-review",
+    evalReview: event,
     streaming: false,
   });
   scrollToBottom();
@@ -338,6 +358,100 @@ function submitPlanReview(action) {
   };
 }
 
+function submitEvaluationReview(action) {
+  const review = pendingEvalReview.value;
+  if (!review || isStreaming.value) {
+    return;
+  }
+
+  const feedback = evalFeedback.value.trim();
+  if (action === "FEEDBACK" && !feedback) {
+    streamError.value = "请输入你的反馈意见，以便重新评估。";
+    return;
+  }
+
+  closeStream();
+  streamError.value = "";
+  isStreaming.value = true;
+  activeTrace = {
+    traceId: createTraceId(),
+    startedAt: nowMs(),
+    openedAt: null,
+    firstChunkAt: null,
+    chunkCount: 0,
+  };
+
+  const actionMap = {
+    APPROVE_ADJUST: "APPROVE",
+    REJECT_ADJUST: "REJECT",
+    FEEDBACK: "ADJUST",
+  };
+  const mappedAction = actionMap[action] || action;
+
+  messages.value.push({
+    role: "user",
+    content:
+      action === "APPROVE_ADJUST"
+        ? "按调整方向重新规划"
+        : action === "REJECT_ADJUST"
+          ? "不再调整，直接生成结果"
+          : feedback,
+  });
+  pendingEvalReview.value = null;
+  evalFeedback.value = "";
+  scrollToBottom();
+
+  const sseUrl = createSseUrl("/ai/manus/review", {
+    taskId: review.taskId,
+    action: mappedAction,
+    feedback,
+    clientTraceId: activeTrace.traceId,
+  });
+  logSse("eval-review-start", {
+    endpoint: "/ai/manus/review",
+    action: mappedAction,
+    taskId: review.taskId,
+  });
+
+  eventSource = new EventSource(sseUrl, {
+    withCredentials: true,
+  });
+
+  eventSource.onopen = () => {
+    activeTrace.openedAt = nowMs();
+    logSse("open", {
+      connectMs: activeTrace.openedAt - activeTrace.startedAt,
+    });
+  };
+
+  eventSource.onmessage = (event) => {
+    if (event.data === "[DONE]") {
+      logSse("done", {
+        totalMs: nowMs() - activeTrace.startedAt,
+      });
+      closeStream();
+      finishAssistantMessage();
+      isStreaming.value = false;
+      activeTrace = null;
+      return;
+    }
+
+    activeTrace.chunkCount += 1;
+    appendAssistantChunk(event.data);
+  };
+
+  eventSource.onerror = () => {
+    logSse("error", {
+      totalMs: activeTrace ? nowMs() - activeTrace.startedAt : null,
+    });
+    closeStream();
+    finishAssistantMessage();
+    isStreaming.value = false;
+    activeTrace = null;
+    streamError.value = "连接中断，请稍后重试。";
+  };
+}
+
 function stopStreaming() {
   logSse("stop", {
     totalMs: activeTrace ? nowMs() - activeTrace.startedAt : null,
@@ -401,6 +515,51 @@ onBeforeUnmount(closeStream);
                     placeholder="请输入你的想法，来调整计划"
                   ></textarea>
                   <button type="button" aria-label="提交调整" @click="submitPlanReview('ADJUST')">→</button>
+                </div>
+              </div>
+            </div>
+          </template>
+          <template v-else-if="message.kind === 'eval-review'">
+            <p>{{ message.content }}</p>
+            <div v-if="message.evalReview.adjustDirection" class="eval-adjust-direction">
+              <strong>建议调整方向：</strong>
+              <p>{{ message.evalReview.adjustDirection }}</p>
+            </div>
+            <div v-if="message.evalReview.progress" class="eval-progress">
+              <strong>执行进度：</strong>
+              <span>共 {{ message.evalReview.progress.totalSteps }} 步，已完成 {{ message.evalReview.progress.completedSteps }} 步（成功 {{ message.evalReview.progress.successSteps }} / 失败 {{ message.evalReview.progress.failedSteps }}）</span>
+            </div>
+            <details v-if="message.evalReview.executionRecords?.length">
+              <summary>查看执行记录详情</summary>
+              <ul class="plan-review-list">
+                <li v-for="record in message.evalReview.executionRecords" :key="record.stepIndex">
+                  <span>{{ record.stepIndex }}.</span>
+                  {{ record.goal }} - {{ record.result }}
+                </li>
+              </ul>
+            </details>
+            <div v-if="pendingEvalReview?.taskId === message.evalReview.taskId" class="plan-review-actions">
+              <button type="button" class="review-option primary" @click="submitEvaluationReview('APPROVE_ADJUST')">
+                <span>1</span>
+                按调整方向重新规划
+              </button>
+              <button type="button" class="review-option secondary" @click="submitEvaluationReview('REJECT_ADJUST')">
+                <span>2</span>
+                不再调整，直接生成结果
+              </button>
+              <div class="review-option adjust">
+                <div class="review-option-label">
+                  <span>3</span>
+                  给出参考意见，重新评估
+                </div>
+                <div class="review-adjust-input">
+                  <textarea
+                    v-model="evalFeedback"
+                    rows="1"
+                    @input="resizeReviewTextarea"
+                    placeholder="输入你的反馈意见..."
+                  ></textarea>
+                  <button type="button" aria-label="提交反馈" @click="submitEvaluationReview('FEEDBACK')">→</button>
                 </div>
               </div>
             </div>
