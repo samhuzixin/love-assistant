@@ -5,10 +5,8 @@ import com.xiaofeng.loveassistant.codeact.CodeActSandboxException;
 import com.xiaofeng.loveassistant.codeact.CodeActSandboxResult;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
-import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
-@Component
 public class TerminalOperationTool {
 
     private final CodeActSandboxClient sandboxClient;

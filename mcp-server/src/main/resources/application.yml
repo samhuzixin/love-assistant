@@ -12,3 +12,6 @@ spring:
 
 server:
   port: 8127
+
+amap:
+  api-key: ${AMAP_API_KEY:e76dcd8eb7eb668135b52b8cd7dd1a10}

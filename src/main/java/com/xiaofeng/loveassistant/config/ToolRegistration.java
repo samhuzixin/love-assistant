@@ -16,6 +16,12 @@ public class ToolRegistration {
     @Value("${search-api.api-key}")
     private String searchApiKey;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.xiaofeng.loveassistant.codeact.CodeActSandboxProperties codeactProperties;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.xiaofeng.loveassistant.codeact.CodeActSandboxClient secureCodeActSandboxClient;
+
     @Bean
     public ToolCallback[] mcpTools(@Autowired(required = false) ToolCallbackProvider toolCallbacks) {
         if (toolCallbacks == null) {
@@ -26,8 +32,7 @@ public class ToolRegistration {
     }
 
     @Bean
-    public ToolCallback[] allTools(@Qualifier("mcpTools") ToolCallback[] mcpTools,
-                                   TerminalOperationTool terminalOperationTool) {
+    public ToolCallback[] allTools(@Qualifier("mcpTools") ToolCallback[] mcpTools) {
         FileOperationTool fileOperationTool = new FileOperationTool();
         WebSearchTool webSearchTool = new WebSearchTool(searchApiKey);
         WebScrapingTool webScrapingTool = new WebScrapingTool();
@@ -37,22 +42,29 @@ public class ToolRegistration {
         TerminateTool terminateTool = new TerminateTool();
 
 
-        ToolCallback[] customTools = ToolCallbacks.from(
+        ToolCallback[] baseTools = ToolCallbacks.from(
                 fileOperationTool,
                 webSearchTool,
                 webScrapingTool,
                 resourceDownloadTool,
-                terminalOperationTool,
                 pdfGenerationTool,
                 terminateTool
         );
-        if (mcpTools.length == 0) {
-            return customTools;
+
+        ToolCallback[] terminalTools = {};
+        if (org.springframework.util.StringUtils.hasText(codeactProperties.getExecuteUrl())) {
+            terminalTools = ToolCallbacks.from(
+                    new TerminalOperationTool(secureCodeActSandboxClient)
+            );
         }
-        return java.util.stream.Stream.concat(
-                        java.util.Arrays.stream(customTools),
-                        java.util.Arrays.stream(mcpTools)
-                )
-                .toArray(ToolCallback[]::new);
+
+        java.util.List<ToolCallback> toolList = new java.util.ArrayList<>();
+        java.util.Collections.addAll(toolList, baseTools);
+        java.util.Collections.addAll(toolList, terminalTools);
+        if (mcpTools.length > 0) {
+
+            java.util.Collections.addAll(toolList, mcpTools);
+        }
+        return toolList.toArray(new ToolCallback[0]);
     }
 }

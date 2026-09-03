@@ -39,22 +39,14 @@ public class Manus extends ToolCallAgent {
     private static final int MAX_REPLAN_TIMES = 3;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final Map<String, ManusTaskSession> TASK_SESSIONS = new ConcurrentHashMap<>();
-    private static final String MANUS_SYSTEM_PROMPT = """
-            你是 Manus，一个负责执行规划步骤的 AI 智能体。
-            你不再独立制定完整计划，而是接收规划智能体给出的步骤，逐步选择合适工具执行。
-            每次只围绕当前步骤行动，保存关键结果，并把结果交还给规划流程。
-            工具执行过程只用于辅助推理，最终回复必须面向用户，使用自然、简洁、可执行的中文表达。
-            """;
     private static final String TERMINATE_TOOL_NAME = "doTerminate";
-    private static final String PLAN_MESSAGE_PREFIX = "规划智能体";
+    private static final String PLAN_MESSAGE_PREFIX = "规划智能体";    @Getter
+    
 
-    @Getter
-    private final List<PlanExecutionRecord> executionRecords = new ArrayList<>();
-    @Getter
-    private List<PlanStep> currentPlan = new ArrayList<>();
-
-    private final PlannerAgent plannerAgent;
+    
     private final EvaluationAgent evaluationAgent;
+    private final PlanAgent planAgent;
+    private final ExecuteAgent executeAgent;
     private final FailureReasonAgent failureReasonAgent;
     private final ManusChatMemory manusChatMemory;
     private final UserProfileExtractor userProfileExtractor;
@@ -109,8 +101,9 @@ public class Manus extends ToolCallAgent {
                  ManusChatMemory manusChatMemory, UserProfileExtractor userProfileExtractor,
                  String conversationId, String traceId, long requestStartNanos) {
         super(excludeTerminateTool(allTools));
-        this.plannerAgent = new PlannerAgent(dashscopeChatModel);
-        this.evaluationAgent = new EvaluationAgent(retainTerminateTool(allTools), dashscopeChatModel);
+        this.planAgent = new PlanAgent(dashscopeChatModel);
+        this.executeAgent = new ExecuteAgent(allTools, dashscopeChatModel);
+        this.evaluationAgent = new EvaluationAgent(ExecuteAgent.retainTerminateTool(allTools), dashscopeChatModel);
         this.failureReasonAgent = new FailureReasonAgent(dashscopeChatModel);
         this.manusChatMemory = manusChatMemory;
         this.userProfileExtractor = userProfileExtractor;
@@ -118,12 +111,9 @@ public class Manus extends ToolCallAgent {
         this.traceId = traceId;
         this.requestStartNanos = requestStartNanos;
         this.setName("Manus");
-        this.setSystemPrompt(MANUS_SYSTEM_PROMPT);
+
         this.setMaxSteps(20);
-        ChatClient chatClient = ChatClient.builder(dashscopeChatModel)
-                .defaultAdvisors(new MyLoggerAdvisor())
-                .build();
-        this.setChatClient(chatClient);
+        // ChatClient created inside ExecuteAgent
     }
 
     static ToolCallback[] excludeTerminateTool(ToolCallback[] allTools) {
@@ -149,16 +139,17 @@ public class Manus extends ToolCallAgent {
 
         setState(AgentState.RUNNING);
         getMessageList().add(new UserMessage(userPrompt));
-        executionRecords.clear();
+        planAgent.getExecutionRecords().clear();
 
         // 加载历史消息和用户画像
         loadHistoryAndProfile();
 
         List<String> outputs = new ArrayList<>();
         try {
-            currentPlan = plannerAgent.createPlan(userPrompt);
-            outputs.add(formatPlan("规划智能体生成计划", currentPlan));
-            addPlanMessage(formatPlan("规划智能体生成的执行计划", currentPlan));
+            planAgent.getCurrentPlan().clear();
+            planAgent.getCurrentPlan().clear(); planAgent.getCurrentPlan().addAll(planAgent.createPlan(userPrompt));
+            outputs.add(planAgent.formatPlan("规划智能体生成计划", planAgent.getCurrentPlan()));
+            planAgent.addPlanMessage(getMessageList(), planAgent.formatPlan("规划智能体生成的执行计划", planAgent.getCurrentPlan()));
 
             executePlanLoop(userPrompt, outputs, null);
         // R3: 任务完成后存储状态机到数据库
@@ -191,21 +182,22 @@ public class Manus extends ToolCallAgent {
 
             setState(AgentState.RUNNING);
             getMessageList().add(new UserMessage(userPrompt));
-            executionRecords.clear();
+            planAgent.getExecutionRecords().clear();
 
             // 加载历史消息和用户画像
             loadHistoryAndProfile();
 
             try {
                 long planStartNanos = System.nanoTime();
-                currentPlan = plannerAgent.createPlan(userPrompt);
+                planAgent.getCurrentPlan().clear();
+            planAgent.getCurrentPlan().clear(); planAgent.getCurrentPlan().addAll(planAgent.createPlan(userPrompt));
                 log.info("[manus-sse] plan-created traceId={} planSize={} planMs={} elapsedMs={}",
-                        traceId, currentPlan.size(), elapsedMs(planStartNanos), elapsedMs());
-                send(emitter, formatPlan("规划智能体生成计划", currentPlan));
-                addPlanMessage(formatPlan("规划智能体生成的执行计划", currentPlan));
+                        traceId, planAgent.getCurrentPlan().size(), elapsedMs(planStartNanos), elapsedMs());
+                send(emitter, planAgent.formatPlan("规划智能体生成计划", planAgent.getCurrentPlan()));
+                planAgent.addPlanMessage(getMessageList(), planAgent.formatPlan("规划智能体生成的执行计划", planAgent.getCurrentPlan()));
 
                 ManusTaskSession session = createSession(userPrompt);
-                sendPlanReviewRequired(emitter, session, "INITIAL_PLAN", "首次计划", currentPlan);
+                planAgent.sendPlanReviewRequired(emitter, session.taskId, "INITIAL_PLAN", "首次计划", planAgent.getCurrentPlan());
                 send(emitter, "[DONE]");
                 log.info("[manus-sse] waiting-review traceId={} taskId={} eventCount={} totalMs={}",
                         traceId, session.taskId, eventCount.get(), elapsedMs());
@@ -288,19 +280,22 @@ public class Manus extends ToolCallAgent {
                     session.effectiveUserPrompt = mergeUserPromptWithFeedback(session.effectiveUserPrompt, reason);
                     String reviewReason = toHumanReviewReason(session.userPrompt, reason, "已根据你的反馈调整计划。");
                     emit(null, emitter, "规划调整原因：" + reviewReason);
-                    List<PlanStep> adjustedPlan = plannerAgent.adjustPlan(
-                            session.userPrompt, currentPlan, executionRecords, reason);
+                    List<PlanStep> adjustedPlan = planAgent.adjustPlan(
+                            session.userPrompt, reason);
                     List<PlanStep> reviewPlan;
-                    if (executionRecords.isEmpty()) {
-                        reviewPlan = replacePlanWithLocalIndexes(adjustedPlan);
-                        resetPlanProgress(session);
-                        addPlanMessage(formatPlan("规划智能体根据用户意见调整后的计划", currentPlan));
+                    if (planAgent.getExecutionRecords().isEmpty()) {
+                        reviewPlan = planAgent.replacePlanWithLocalIndexes(adjustedPlan);
+                        planAgent.resetProgress();
+            session.executionRecords = new ArrayList<>();
+            session.executedSteps = 0;
+            session.planCursor = 0;
+                        planAgent.addPlanMessage(getMessageList(), planAgent.formatPlan("规划智能体根据用户意见调整后的计划", planAgent.getCurrentPlan()));
                     } else {
-                        reviewPlan = appendAdjustedPlanWithGlobalIndexes(adjustedPlan);
-                        addPlanMessage(formatPlan("规划智能体根据用户意见追加后的计划", currentPlan));
+                        reviewPlan = planAgent.appendAdjustedPlanWithGlobalIndexes(adjustedPlan);
+                        planAgent.addPlanMessage(getMessageList(), planAgent.formatPlan("规划智能体根据用户意见追加后的计划", planAgent.getCurrentPlan()));
                     }
                     saveSession(session);
-                    sendPlanReviewRequired(emitter, session, "USER_ADJUST", reviewReason, reviewPlan);
+                    planAgent.sendPlanReviewRequired(emitter, session.taskId, "USER_ADJUST", reviewReason, reviewPlan);
                     send(emitter, "[DONE]");
                     emitter.complete();
                     return;
@@ -350,38 +345,22 @@ public class Manus extends ToolCallAgent {
     }
 
     private void restoreSession(ManusTaskSession session) {
-        currentPlan = new ArrayList<>(session.currentPlan);
-        executionRecords.clear();
-        executionRecords.addAll(session.executionRecords);
+        planAgent.getCurrentPlan().clear();
+        planAgent.getCurrentPlan().addAll(session.currentPlan);
+        planAgent.getExecutionRecords().clear();
+        planAgent.getExecutionRecords().addAll(session.executionRecords);
         setMessageList(new ArrayList<>(session.messageList));
     }
 
     private void saveSession(ManusTaskSession session) {
-        session.currentPlan = new ArrayList<>(currentPlan);
-        session.executionRecords = new ArrayList<>(executionRecords);
+        session.currentPlan = new ArrayList<>(planAgent.getCurrentPlan());
+        session.executionRecords = new ArrayList<>(planAgent.getExecutionRecords());
         session.messageList = new ArrayList<>(getMessageList());
         session.status = TaskStatus.WAITING_REVIEW;
         TASK_SESSIONS.put(session.taskId, session);
     }
 
-    private void sendPlanReviewRequired(SseEmitter emitter, ManusTaskSession session,
-                                        String reviewType, String reason, List<PlanStep> reviewPlan) {
-        saveSession(session);
-        try {
-            String payload = OBJECT_MAPPER.writeValueAsString(Map.of(
-                    "type", "PLAN_REVIEW_REQUIRED",
-                    "taskId", session.taskId,
-                    "reviewType", reviewType,
-                    "reason", StrUtil.blankToDefault(reason, ""),
-                    "plan", reviewPlan.stream()
-                            .map(step -> Map.of("index", step.index(), "goal", step.goal()))
-                            .toList()
-            ));
-            send(emitter, payload);
-        } catch (JsonProcessingException e) {
-            throw new RuntimeException("发送计划审核事件失败", e);
-        }
-    }
+    
 
     private boolean executePlanLoop(String userPrompt, List<String> outputs, SseEmitter emitter,
                                     ManusTaskSession session) {
@@ -391,13 +370,13 @@ public class Manus extends ToolCallAgent {
 
         while (getState() != AgentState.FINISHED && executedSteps < getMaxSteps()) {
             boolean planAdjusted = false;
-            while (planCursor < currentPlan.size()) {
+            while (planCursor < planAgent.getCurrentPlan().size()) {
                 if (getState() == AgentState.FINISHED || executedSteps >= getMaxSteps()) {
                     break;
                 }
 
-                PlanStep step = currentPlan.get(planCursor);
-                boolean finalStep = planCursor == currentPlan.size() - 1;
+                PlanStep step = planAgent.getCurrentPlan().get(planCursor);
+                boolean finalStep = planCursor == planAgent.getCurrentPlan().size() - 1;
                 planCursor++;
                 executedSteps++;
                 if (session != null) {
@@ -410,17 +389,18 @@ public class Manus extends ToolCallAgent {
                         traceId, executedSteps, step.goal() == null ? 0 : step.goal().length(), elapsedMs());
                 emit(outputs, emitter, "执行步骤 " + executedSteps + "：" + step.goal());
 
-                String result = executePlannedStep(step, finalStep);
+                String result = executeAgent.executePlannedStep(step, finalStep);
                 log.info("[manus-sse] step-finished traceId={} step={} stepMs={} resultLength={} elapsedMs={}",
                         traceId, executedSteps, elapsedMs(stepStartNanos),
                         result == null ? 0 : result.length(), elapsedMs());
-                boolean success = isSuccessfulStep(result);
+                boolean success = executeAgent.isSuccessfulStep(result);
                 PlanExecutionRecord record = new PlanExecutionRecord(
                         executedSteps, step.goal(), result, success, LocalDateTime.now());
-                executionRecords.add(record);
+                planAgent.getExecutionRecords().add(record);
+            executeAgent.setExecutionRecords(planAgent.getExecutionRecords());
                 if (session != null) {
-                    session.executionRecords = new ArrayList<>(executionRecords);
-                    session.currentPlan = new ArrayList<>(currentPlan);
+                    session.executionRecords = new ArrayList<>(planAgent.getExecutionRecords());
+                    session.currentPlan = new ArrayList<>(planAgent.getCurrentPlan());
                     session.messageList = new ArrayList<>(getMessageList());
                 }
                 emit(outputs, emitter, "Step " + executedSteps + ": " + result);
@@ -432,13 +412,13 @@ public class Manus extends ToolCallAgent {
                     }
                     String reviewReason = toHumanReviewReason(userPrompt, result, "当前步骤未完成，需要调整后续计划。");
                     emit(outputs, emitter, "规划调整原因：" + reviewReason);
-                    List<PlanStep> appendedPlan = appendAdjustedPlanWithGlobalIndexes(
-                            plannerAgent.adjustPlan(userPrompt, currentPlan, executionRecords, result));
-                    addPlanMessage(formatPlan("规划智能体根据失败结果追加的后续计划", currentPlan));
-                    emit(outputs, emitter, formatPlan("规划智能体动态追加计划", appendedPlan));
+                    List<PlanStep> appendedPlan = planAgent.appendAdjustedPlanWithGlobalIndexes(
+                            planAgent.adjustPlan(userPrompt, result));
+                    planAgent.addPlanMessage(getMessageList(), planAgent.formatPlan("规划智能体根据失败结果追加的后续计划", planAgent.getCurrentPlan()));
+                    emit(outputs, emitter, planAgent.formatPlan("规划智能体动态追加计划", appendedPlan));
                     if (session != null) {
                         saveSession(session);
-                        sendPlanReviewRequired(emitter, session, "REPLAN", reviewReason, appendedPlan);
+                        planAgent.sendPlanReviewRequired(emitter, session.taskId, "REPLAN", reviewReason, appendedPlan);
                         return false;
                     }
                     planAdjusted = true;
@@ -446,7 +426,7 @@ public class Manus extends ToolCallAgent {
                 }
             }
 
-            if (currentPlan.isEmpty()) {
+            if (planAgent.getCurrentPlan().isEmpty()) {
                 setState(AgentState.FINISHED);
                 break;
             }
@@ -455,10 +435,10 @@ public class Manus extends ToolCallAgent {
                 continue;
             }
 
-            if (allCurrentPlanStepsExecuted()) {
+            if (planAgent.allStepsExecuted()) {
                 emit(outputs, emitter, "所有步骤执行完毕，进入评估阶段...");
                 EvaluationAgent.EvaluationResult evalResult =
-                        evaluationAgent.evaluate(userPrompt, executionRecords, currentPlan);
+                        evaluationAgent.evaluate(userPrompt, planAgent.getExecutionRecords(), planAgent.getCurrentPlan());
                 if (evalResult.passed()) {
                     emit(outputs, emitter, "评估通过：任务完成");
                     setState(AgentState.FINISHED);
@@ -471,15 +451,15 @@ public class Manus extends ToolCallAgent {
                         }
                         String reviewReason = toHumanReviewReason(userPrompt, evalResult.message(), "评估未通过，需要调整后续计划。");
                         emit(outputs, emitter, "规划调整原因：" + reviewReason);
-                        List<PlanStep> appendedPlan = appendAdjustedPlanWithGlobalIndexes(
-                                plannerAgent.adjustPlan(userPrompt, currentPlan, executionRecords, evalResult.message()));
+                        List<PlanStep> appendedPlan = planAgent.appendAdjustedPlanWithGlobalIndexes(
+                                planAgent.adjustPlan(userPrompt, evalResult.message()));
                         if (session != null) {
                             saveSession(session);
-                            sendPlanReviewRequired(emitter, session, "REPLAN", reviewReason, appendedPlan);
+                            planAgent.sendPlanReviewRequired(emitter, session.taskId, "REPLAN", reviewReason, appendedPlan);
                             return false;
                         }
-                        addPlanMessage(formatPlan("规划智能体根据评估不通过结果追加后的计划", currentPlan));
-                        emit(outputs, emitter, formatPlan("规划智能体根据评估结果动态追加计划", appendedPlan));
+                        planAgent.addPlanMessage(getMessageList(), planAgent.formatPlan("规划智能体根据评估不通过结果追加后的计划", planAgent.getCurrentPlan()));
+                        emit(outputs, emitter, planAgent.formatPlan("规划智能体根据评估结果动态追加计划", appendedPlan));
                     } else {
                         emit(outputs, emitter, "已达到最大重规划次数 (" + MAX_REPLAN_TIMES + ")，强制终止");
                         setState(AgentState.FINISHED);
@@ -498,128 +478,29 @@ public class Manus extends ToolCallAgent {
         return true;
     }
 
-    private String executePlannedStep(PlanStep step, boolean finalStep) {
-        String previousPrompt = getNextStepPrompt();
-        try {
-            setNextStepPrompt(buildActPrompt(step, finalStep));
-            return super.step();
-        } finally {
-            setNextStepPrompt(previousPrompt);
-        }
-    }
+    
 
-    private String buildActPrompt(PlanStep step, boolean finalStep) {
-        return """
-                规划智能体指定当前只执行以下步骤：
-                步骤 %d：%s
+    
 
-                已保存的中间状态：
-                %s
+    
 
-                执行要求：
-                1. 只围绕当前步骤选择工具或直接整理结果；
-                2. 每次工具调用后，简洁总结本步骤取得的结果；
-                3. 如果本步骤无法继续，请明确说明失败原因；
-                4. 不要尝试终止或结束任务，所有步骤执行完毕后由评估智能体统一裁决；
-                5. 不要把工具原始 JSON、转义文本或内部过程当作最终答案直接展示。
-                """.formatted(
-                step.index(),
-                step.goal(),
-                formatRecords()
-        );
-    }
+    
 
-    private boolean isSuccessfulStep(String result) {
-        if (StrUtil.isBlank(result)) {
-            return false;
-        }
-        String normalized = result.toLowerCase();
-        return !StrUtil.containsAny(normalized,
-                "步骤执行失败", "执行错误", "失败", "无法继续", "error", "exception");
-    }
+    
 
-    private boolean allCurrentPlanStepsExecuted() {
-        if (currentPlan.isEmpty() || executionRecords.isEmpty()) {
-            return false;
-        }
-        Set<Integer> executedStepIndexes = executionRecords.stream()
-                .map(PlanExecutionRecord::stepIndex)
-                .collect(Collectors.toCollection(HashSet::new));
-        return currentPlan.stream()
-                .map(PlanStep::index)
-                .allMatch(executedStepIndexes::contains);
-    }
+    
 
-    private List<PlanStep> appendAdjustedPlanWithGlobalIndexes(List<PlanStep> adjustedPlan) {
-        removeUnexecutedPlanSteps();
-        int nextIndex = currentPlan.size() + 1;
-        List<PlanStep> appendedPlan = new ArrayList<>();
-        for (PlanStep step : adjustedPlan) {
-            appendedPlan.add(new PlanStep(nextIndex++, step.goal()));
-        }
-
-        if (appendedPlan.isEmpty()) {
-            return appendedPlan;
-        }
-
-        List<PlanStep> mergedPlan = new ArrayList<>(currentPlan);
-        mergedPlan.addAll(appendedPlan);
-        currentPlan = mergedPlan;
-        return appendedPlan;
-    }
-
-    private List<PlanStep> replacePlanWithLocalIndexes(List<PlanStep> adjustedPlan) {
-        List<PlanStep> replacedPlan = new ArrayList<>();
-        int nextIndex = 1;
-        for (PlanStep step : adjustedPlan) {
-            replacedPlan.add(new PlanStep(nextIndex++, step.goal()));
-        }
-        currentPlan = replacedPlan;
-        return replacedPlan;
-    }
-
-    private void resetPlanProgress(ManusTaskSession session) {
-        executionRecords.clear();
-        session.executionRecords = new ArrayList<>();
-        session.executedSteps = 0;
-        session.planCursor = 0;
-    }
+    
 
     private String toHumanReviewReason(String userPrompt, String rawReason, String fallback) {
-        return failureReasonAgent.summarizeReviewReason(userPrompt, currentPlan, executionRecords, rawReason, fallback);
+        return failureReasonAgent.summarizeReviewReason(userPrompt, planAgent.getCurrentPlan(), planAgent.getExecutionRecords(), rawReason, fallback);
     }
 
-    private void removeUnexecutedPlanSteps() {
-        if (currentPlan.isEmpty() || executionRecords.isEmpty()) {
-            return;
-        }
+    
 
-        Set<Integer> executedStepIndexes = executionRecords.stream()
-                .map(PlanExecutionRecord::stepIndex)
-                .collect(Collectors.toCollection(HashSet::new));
-        currentPlan = currentPlan.stream()
-                .filter(step -> executedStepIndexes.contains(step.index()))
-                .toList();
-    }
+    
 
-    private String formatPlan(String title, List<PlanStep> plan) {
-        String body = plan.stream()
-                .map(step -> step.index() + ". " + step.goal())
-                .collect(Collectors.joining("\n"));
-        return title + "：\n" + StrUtil.blankToDefault(body, "暂无可执行步骤");
-    }
-
-    private String formatRecords() {
-        if (executionRecords.isEmpty()) {
-            return "暂无";
-        }
-        return executionRecords.stream()
-                .map(record -> String.format("步骤 %d [%s]：%s",
-                        record.stepIndex(),
-                        record.success() ? "成功" : "失败",
-                        StrUtil.maxLength(record.result(), 300)))
-                .collect(Collectors.joining("\n"));
-    }
+    
 
     private void emit(List<String> outputs, SseEmitter emitter, String message) {
         if (outputs != null) {
@@ -728,15 +609,9 @@ public class Manus extends ToolCallAgent {
     /**
      * R1: 替换 plan message，防止历史计划污染上下文。
      */
-    private void addPlanMessage(String planText) {
-        removeOldPlanMessages();
-        getMessageList().add(new UserMessage(planText));
-    }
+    
 
-    private void removeOldPlanMessages() {
-        getMessageList().removeIf(msg ->
-                msg instanceof UserMessage um && um.getText().startsWith(PLAN_MESSAGE_PREFIX));
-    }
+    
 
     /**
      * 从 ManusChatMemory 加载历史对话和用户画像。
@@ -766,7 +641,7 @@ public class Manus extends ToolCallAgent {
         if (conversationId == null) {
             return;
         }
-        String progressText = plannerAgent.buildProgressText(currentPlan, executionRecords);
+        String progressText = planAgent.buildProgressText();
         String summary = "本次任务执行状态：\n" + progressText;
         manusChatMemory.add(conversationId, List.of(
                 new UserMessage(StrUtil.blankToDefault(effectiveUserPrompt, "用户未提供明确任务")),
@@ -775,7 +650,7 @@ public class Manus extends ToolCallAgent {
 
         // R5: 提取用户画像保存到长期记忆
         try {
-            String recordsText = executionRecords.stream()
+            String recordsText = planAgent.getExecutionRecords().stream()
                     .map(r -> r.goal() + ": " + r.result())
                     .collect(Collectors.joining("\n"));
             String profileText = userProfileExtractor.extract(recordsText);
